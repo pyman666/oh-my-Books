@@ -1521,8 +1521,11 @@ async function entriesView() {
 }
 
 // ---------- 路由 & 全局按钮 ----------
+let lastHash = location.hash || "#/";   // 上一次渲染的 hash，用于在切页前把旧页滚动位置存档
 function route() {
   const h = location.hash || "#/";
+  saveScroll(lastHash);                 // DOM 还没重建，scrollY 仍是旧页的，先记下
+  lastHash = h;
   const m = h.match(/^#\/book\/(\d+)/);
   const onBooks = h === "#/books" || h.startsWith("#/books?");
   renderRail(onBooks ? BOOK_ACTIONS : []);   // 导航按钮每页都在，书单页多加三个操作
@@ -1531,6 +1534,7 @@ function route() {
   else if (h === "#/dims") entriesView();
   else if (h === "#/trash") trashView();
   else dashboard();
+  restoreScroll();
 }
 
 // ---------- 主题登记处：加新主题＝这里加一行 + style.css 加一段 .viz-root[data-theme="x"] token（含深色块），
@@ -1587,6 +1591,32 @@ themeBtn.onclick = () => openThemeMenu(themeBtn);
 applyTheme();
 
 window.addEventListener("hashchange", route);
+
+// ---------- 滚动记忆：切页/返回/刷新后回到原位置 ----------
+// route() 每次整段重建 #view，DOM 换了滚动自然回顶。这里按 hash 把 scrollY
+// 存进 sessionStorage（只限当前标签页，正好覆盖「后退」和「刷新」两个场景）。
+// 详情页正文是 await fetch 后才插入的，恢复故在 route() 末尾执行；图片加载
+// 会改变页高，再对 .md img 补一次到位重滚。
+const SCROLL_KEY = "bl.scroll";
+const readScrollMap = () => { try { return JSON.parse(sessionStorage.getItem(SCROLL_KEY)) || {}; } catch { return {}; } };
+function saveScroll(h) {
+  const key = h || location.hash || "#/";
+  const map = readScrollMap();
+  map[key] = Math.round(window.scrollY);
+  try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(map)); } catch {}
+}
+function restoreScroll() {
+  const h = location.hash || "#/";
+  const y = readScrollMap()[h];
+  if (!y) return;
+  const jump = () => window.scrollTo(0, y);
+  jump();
+  requestAnimationFrame(jump);              // 布局/字体/图表再算一遍后校准
+  const imgs = document.querySelectorAll(".md img");
+  imgs.forEach(im => { if (!im.complete) im.addEventListener("load", jump, { once: true }); });
+}
+// 刷新/关页时补存一次（刷新不触发 hashchange，靠这里兜住）；无参=存当前 hash
+window.addEventListener("beforeunload", () => saveScroll());
 window.addEventListener("resize", () => charts.forEach(c => c.resize()));
 // 系统主题切换时重建当前视图：图表颜色是 init 时读的 token，CSS 变量变了要重画
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => route());
