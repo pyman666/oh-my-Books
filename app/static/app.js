@@ -1521,20 +1521,18 @@ async function entriesView() {
 }
 
 // ---------- 路由 & 全局按钮 ----------
-let lastHash = location.hash || "#/";   // 上一次渲染的 hash，用于在切页前把旧页滚动位置存档
-function route() {
+async function route() {
   const h = location.hash || "#/";
-  saveScroll(lastHash);                 // DOM 还没重建，scrollY 仍是旧页的，先记下
-  lastHash = h;
   const m = h.match(/^#\/book\/(\d+)/);
   const onBooks = h === "#/books" || h.startsWith("#/books?");
   renderRail(onBooks ? BOOK_ACTIONS : []);   // 导航按钮每页都在，书单页多加三个操作
-  if (m) bookDetail(m[1]);
-  else if (onBooks) { filtersFromHash(h); booksView(); }
-  else if (h === "#/dims") entriesView();
-  else if (h === "#/trash") trashView();
-  else dashboard();
-  restoreScroll();
+  // 各视图都是 async（内部 await 拉数据/正文后才写 #view），必须 await 完、
+  // DOM 真正就绪后再恢复滚动，否则页高不够、scrollTo 滚不到目标位置。
+  if (m) await bookDetail(m[1]);
+  else if (onBooks) { filtersFromHash(h); await booksView(); }
+  else if (h === "#/dims") await entriesView();
+  else if (h === "#/trash") await trashView();
+  else await dashboard();
 }
 
 // ---------- 主题登记处：加新主题＝这里加一行 + style.css 加一段 .viz-root[data-theme="x"] token（含深色块），
@@ -1592,31 +1590,26 @@ applyTheme();
 
 window.addEventListener("hashchange", route);
 
-// ---------- 滚动记忆：切页/返回/刷新后回到原位置 ----------
-// route() 每次整段重建 #view，DOM 换了滚动自然回顶。这里按 hash 把 scrollY
-// 存进 sessionStorage（只限当前标签页，正好覆盖「后退」和「刷新」两个场景）。
-// 详情页正文是 await fetch 后才插入的，恢复故在 route() 末尾执行；图片加载
-// 会改变页高，再对 .md img 补一次到位重滚。
+// ---------- 刷新回到原阅读位 ----------
+// 只管「刷新」这一个场景：关页时把 scrollY 按 hash 存进 sessionStorage，
+// 下次加载渲染完后恢复。切页（列表↔详情）不记，回到顶部即可。
+// 浏览器自己那套 history.scrollRestoration=auto 会在 load 后异步把滚动设回它记的
+// 位置，跟我这套打架，所以关掉它。
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 const SCROLL_KEY = "bl.scroll";
-const readScrollMap = () => { try { return JSON.parse(sessionStorage.getItem(SCROLL_KEY)) || {}; } catch { return {}; } };
-function saveScroll(h) {
-  const key = h || location.hash || "#/";
-  const map = readScrollMap();
-  map[key] = Math.round(window.scrollY);
-  try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(map)); } catch {}
-}
-function restoreScroll() {
-  const h = location.hash || "#/";
-  const y = readScrollMap()[h];
-  if (!y) return;
-  const jump = () => window.scrollTo(0, y);
+window.addEventListener("beforeunload", () => {
+  try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ y: Math.round(window.scrollY), h: location.hash || "#/" })); } catch {}
+});
+function restoreScrollOnLoad() {
+  let s; try { s = JSON.parse(sessionStorage.getItem(SCROLL_KEY)); } catch {}
+  if (!s || s.h !== (location.hash || "#/")) return;
+  const jump = () => window.scrollTo(0, s.y);
   jump();
-  requestAnimationFrame(jump);              // 布局/字体/图表再算一遍后校准
-  const imgs = document.querySelectorAll(".md img");
-  imgs.forEach(im => { if (!im.complete) im.addEventListener("load", jump, { once: true }); });
+  requestAnimationFrame(jump);             // 布局/字体/图表再算一遍后校准
+  document.querySelectorAll(".md img").forEach(im => {   // 图片加载会改页高，补一次到位
+    if (!im.complete) im.addEventListener("load", jump, { once: true });
+  });
 }
-// 刷新/关页时补存一次（刷新不触发 hashchange，靠这里兜住）；无参=存当前 hash
-window.addEventListener("beforeunload", () => saveScroll());
 window.addEventListener("resize", () => charts.forEach(c => c.resize()));
 // 系统主题切换时重建当前视图：图表颜色是 init 时读的 token，CSS 变量变了要重画
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => route());
@@ -1628,8 +1621,9 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowLeft") cfNav(-1);
   else if (e.key === "ArrowRight") cfNav(1);
 });
-window.addEventListener("load", () => {
+window.addEventListener("load", async () => {
   $("#tagline").textContent =
     `本地读书笔记账本 · ${new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" })}`;
-  route();
+  await route();
+  restoreScrollOnLoad();          // 首屏渲染完再跳回上次阅读位（刷新场景）
 });
